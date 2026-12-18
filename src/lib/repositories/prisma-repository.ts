@@ -63,7 +63,7 @@ type LedgerRow = {
   taskId: string;
   method: string;
   source: string;
-  agentDid: string;
+  agentId: string;
   amountMicro: bigint;
   currency: string;
   status: string;
@@ -80,7 +80,7 @@ function toLedgerRow(row: LedgerRow): StoredLedgerRow {
     task_id: row.taskId,
     method: row.method,
     source: row.source,
-    destination: row.agentDid,
+    destination: row.agentId,
     amount: fromMicro(row.amountMicro),
     currency: row.currency,
     timestamp: toSeconds(row.createdAt),
@@ -182,7 +182,7 @@ export function createPrismaRepository(prisma: PrismaClient): SwarmRepository {
                 taskId: entry.task_id,
                 method: entry.method,
                 source: entry.source,
-                agentDid: entry.destination,
+                agentId: entry.destination,
                 amountMicro,
                 amount: entry.amount,
                 currency: entry.currency,

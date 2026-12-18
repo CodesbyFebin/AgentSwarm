@@ -102,7 +102,7 @@ model LedgerEntry {
   taskId        String
   method        String
   source        String
-  agentDid      String
+  agentId       String
   amountMicro   BigInt
   amount        Float
   currency      String   @default("USDC")
@@ -112,10 +112,11 @@ model LedgerEntry {
   prevHash      String
   hash          String   @unique
   createdAt     DateTime @default(now())
-  agent         Agent?   @relation(fields: [agentDid], references: [did], onDelete: SetNull)
+  agent         Agent?   @relation(fields: [agentId], references: [id], onDelete: SetNull)
 
   @@index([status, createdAt])
   @@index([index])
+  @@index([agentId])
 }
 
 /// Durable swarm telemetry. `sequenceId` is monotonic and gap-free per install.

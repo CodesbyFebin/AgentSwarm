@@ -108,7 +108,7 @@ async function seedSettlements() {
         taskId: entry.task_id,
         method: entry.method,
         source: entry.source,
-        agentDid: entry.destination,
+        agentId: entry.destination,
         amountMicro,
         amount: entry.amount,
         currency: entry.currency,
