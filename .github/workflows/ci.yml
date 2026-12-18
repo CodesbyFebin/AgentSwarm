@@ -1,19 +1,65 @@
 name: CI
+
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+
 jobs:
   dashboard:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: agentswarm
+          POSTGRES_PASSWORD: agentswarm
+          POSTGRES_DB: agentswarm
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U agentswarm -d agentswarm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://agentswarm:agentswarm@localhost:5432/agentswarm
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: '20', cache: 'npm' }
-      - run: npm ci || bun install
-      - run: npm run lint --if-present || bun run lint || true
-      - run: npm run build --if-present || bun run build || true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Generate Prisma client
+        run: bunx prisma generate
+
+      - name: Apply migrations
+        run: bunx prisma migrate deploy
+
+      - name: Seed operator, registry and ledger
+        run: bun scripts/seed.ts
+        env:
+          OPERATOR_EMAIL: ci@agentswarm.test
+          OPERATOR_PASSWORD: ci-password-value-2026
+
+      - name: Unit tests (no database)
+        run: bun test tests/unit
+
+      - name: Integration tests (PostgreSQL)
+        run: bun test tests/integration
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Build
+        run: bun run build
+
   rust-core:
     runs-on: ubuntu-latest
     steps:

@@ -17,39 +17,6 @@ let AMBIENT_SEQ = 5000;
 
 type TabKey = "control" | "manifest" | "zkstark";
 
-const AMBIENT_EVENTS: {
-  type: SwarmEventType;
-  node: string;
-  build: (a: string, b: string) => string;
-}[] = [
-  {
-    type: "REGISTRY_SYNC",
-    node: "registry.agentswarm.in",
-    build: (_a, b) => `DID resolution cache refreshed for ${b}`,
-  },
-  {
-    type: "NODE_HANDSHAKE",
-    node: "agent:io:agentswarm:mesh-relay-04",
-    build: (a, b) => `Mutual Ed25519 handshake established · ${a} ↔ ${b}`,
-  },
-  {
-    type: "PAYMENT_CLEARED",
-    node: "pay.agentswarm.in",
-    build: (_a, b) => `Background micro-settlement of 0.0008 USDC cleared against ${b}`,
-  },
-  {
-    type: "CREDENTIALS_VERIFIED",
-    node: "identity.agentswarm.in",
-    build: (_a, b) => `Re-attested device enclave keypair for peer ${b}`,
-  },
-];
-
-const AMBIENT_SOURCES = [
-  "client:enclave:edge-router-pune",
-  "client:enclave:grid-relay-chennai",
-  "client:enclave:kolkata-drydock-07",
-  "client:enclave:mumbai-port-sensor-12",
-];
 
 export default function SwarmControlDashboard() {
   const [agents, setAgents] = useState<AgentCard[]>([]);
@@ -66,24 +33,18 @@ export default function SwarmControlDashboard() {
   useEffect(() => {
     (async () => {
       try {
-        const [agRes, lgRes] = await Promise.all([
-          fetch("/api/swarm/agents").then((r) => r.json()),
-          fetch("/api/swarm/ledger").then((r) => r.json()),
+        const [agRes, lgRes, evRes] = await Promise.all([
+          fetch("/api/swarm/agents", { cache: "no-store" }).then((r) => r.json()),
+          fetch("/api/swarm/ledger", { cache: "no-store" }).then((r) => r.json()),
+          fetch("/api/swarm/events?limit=60", { cache: "no-store" }).then((r) => r.json()),
         ]);
         const ag: AgentCard[] = agRes.agents ?? [];
         const lg: LedgerEntry[] = lgRes.entries ?? [];
+        const ev: SwarmEvent[] = evRes.events ?? [];
         setAgents(ag);
         setLedger(lg);
+        setEvents(ev);
         if (ag.length) setSelectedId(ag[0].id);
-        setEvents([
-          {
-            sequence_id: ++AMBIENT_SEQ,
-            timestamp: Math.floor(Date.now() / 1000),
-            event_type: "ARTIFACT_PERSISTED",
-            executing_node: "agent:in:swarm:bharat-cargo-router",
-            message: "Platform infrastructure online. Persistent connection pools ready.",
-          },
-        ]);
       } catch {
         // ignore — UI shows empty states gracefully
       } finally {
@@ -92,30 +53,27 @@ export default function SwarmControlDashboard() {
     })();
   }, []);
 
-  /* ---------- Ambient real-time ticker (LISTEN/NOTIFY sim) ---------- */
+  /* ---------- Durable telemetry (polled from /api/swarm/events) ---------- */
   useEffect(() => {
-    if (!booted || agentsRef.current.length === 0) return;
-    const tick = () => {
-      const pool = agentsRef.current;
-      if (pool.length === 0) return;
-      const dest = pool[Math.floor(Math.random() * pool.length)];
-      const src = AMBIENT_SOURCES[Math.floor(Math.random() * AMBIENT_SOURCES.length)];
-      const ev = AMBIENT_EVENTS[Math.floor(Math.random() * AMBIENT_EVENTS.length)];
-      setEvents((prev) =>
-        [
-          {
-            sequence_id: ++AMBIENT_SEQ,
-            timestamp: Math.floor(Date.now() / 1000),
-            event_type: ev.type,
-            executing_node: ev.node,
-            message: ev.build(src, dest.id),
-          },
-          ...prev,
-        ].slice(0, 80),
-      );
+    if (!booted) return;
+    let cancelled = false;
+
+    const load = async () => {
+      try {
+        const res = await fetch("/api/swarm/events?limit=60", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && Array.isArray(data.events)) setEvents(data.events as SwarmEvent[]);
+      } catch {
+        /* keep the last known events; the next tick retries */
+      }
     };
-    const handle = setInterval(tick, 7000);
-    return () => clearInterval(handle);
+
+    const handle = setInterval(load, 8000);
+    return () => {
+      cancelled = true;
+      clearInterval(handle);
+    };
   }, [booted]);
 
   /* ---------- Derived stats ---------- */

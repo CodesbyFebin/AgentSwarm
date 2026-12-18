@@ -1,31 +1,80 @@
-// AgentSwarm v6.5 — Prisma migration from Atlas file-JSON DB
-// Migration guide: copy fields from Atlas schemas, keep applyMutation() interface,
-// swap loadDB/saveDB for Prisma, replace sessions.json with Session + httpOnly cookie.
-generator client { provider = "prisma-client-js" }
-datasource db { provider = "postgresql" url = env("DATABASE_URL") }
+// AgentSwarm — canonical data model.
+//
+// Amounts are stored twice on purpose: `amountMicro` (BigInt, integer
+// micro-USDC) is the canonical value used for arithmetic and settlement, and
+// `amount` (Float) is a denormalised display value derived from it. Never
+// compute money from the float column.
+//
+// Ledger rows form a hash chain: each row commits to the previous row's hash,
+// so a deleted or edited row breaks verification (see /api/swarm/ledger/verify).
 
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// An operator is a human who can sign in to the console and mutate the swarm.
+model Operator {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  role         String    @default("operator")
+  disabled     Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  sessions     Session[]
+}
+
+/// Sessions store only a SHA-256 hash of the bearer token. The token itself
+/// lives in an httpOnly cookie and is never readable by client JavaScript.
+model Session {
+  id         String   @id @default(cuid())
+  operatorId String
+  tokenHash  String   @unique
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  userAgent  String?
+  ip         String?
+  operator   Operator @relation(fields: [operatorId], references: [id], onDelete: Cascade)
+
+  @@index([operatorId])
+  @@index([expiresAt])
+}
+
+/// A registered swarm node. `card` holds the full AgentCard; the scalar
+/// columns mirror the fields we query or filter on.
 model Agent {
-  id           String   @id @default(cuid())
-  did          String   @unique
+  id           String        @id
+  did          String        @unique
   name         String
-  capabilities String[] @default([])
-  manifest     Json?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-  tasks        Task[]
+  capabilities String[]      @default([])
+  card         Json
+  status       String        @default("ONLINE")
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  manifests    Manifest[]
   ledger       LedgerEntry[]
+
+  @@index([status])
+  @@index([createdAt])
 }
 
 model Manifest {
-  id            String @id @default(cuid())
-  agentDid      String
+  id            String   @id @default(cuid())
+  agentDid      String   @unique
   name          String
   capabilities  String[] @default([])
-  maxConcurrent Int
+  maxConcurrent Int      @default(1)
   version       String
-  hash          String @unique
+  hash          String   @unique
+  artifact      Json?
   createdAt     DateTime @default(now())
-  agent         Agent? @relation(fields: [agentDid], references: [did])
+  agent         Agent?   @relation(fields: [agentDid], references: [did], onDelete: SetNull)
 }
 
 model Task {
@@ -37,46 +86,67 @@ model Task {
   signature   String
   nonce       String   @unique
   status      String   @default("PENDING")
+  result      Json?
   createdAt   DateTime @default(now())
-  agent       Agent?   @relation(fields: [issuerDid], references: [did])
+  updatedAt   DateTime @updatedAt
+
+  @@index([status, createdAt])
+  @@index([issuerDid])
 }
 
+/// SwarmPay settlement row, chained by hash.
 model LedgerEntry {
-  id         String   @id @default(cuid())
-  index      Int
-  taskId     String
-  agentDid   String
-  status     String
-  outputHash String
-  prevHash   String
-  hash       String   @unique
-  createdAt  DateTime @default(now())
-  agent      Agent?   @relation(fields: [agentDid], references: [did])
-  @@unique([index])
+  id            String   @id @default(cuid())
+  index         Int      @unique
+  transactionId String   @unique
+  taskId        String
+  method        String
+  source        String
+  agentDid      String
+  amountMicro   BigInt
+  amount        Float
+  currency      String   @default("USDC")
+  status        String
+  signatureHash String?
+  outputHash    String
+  prevHash      String
+  hash          String   @unique
+  createdAt     DateTime @default(now())
+  agent         Agent?   @relation(fields: [agentDid], references: [did], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([index])
 }
 
-model Session {
-  id        String   @id @default(cuid())
-  userId    String
-  tokenHash String   @unique
-  expiresAt DateTime
-  createdAt DateTime @default(now())
-  // httpOnly cookie in Next.js — never expose token in JS
+/// Durable swarm telemetry. `sequenceId` is monotonic and gap-free per install.
+model SwarmEvent {
+  id            String   @id @default(cuid())
+  sequenceId    Int      @unique
+  eventType     String
+  executingNode String
+  message       String
+  taskId        String?
+  metadata      Json?
+  createdAt     DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([eventType])
 }
 
 model DeadLetter {
-  id         String   @id @default(cuid())
-  kind       String   // A2A | APPROVAL | BROWSER_JOB | GIT
-  reason     String
-  payloadHash String
-  payload    Json     // canonical payload, NO secrets
-  attempts   Int      @default(0)
-  status     String   @default("PENDING") // PENDING | REPLAYED | DISCARDED
-  replayedToId String?
+  id            String   @id @default(cuid())
+  kind          String
+  reason        String
+  payloadHash   String
+  payload       Json
+  attempts      Int      @default(0)
+  status        String   @default("PENDING")
+  replayedToId  String?
   discardReason String?
-  operator   String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  operator      String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
   @@unique([kind, payloadHash, status])
 }
 
@@ -84,9 +154,11 @@ model GateDEvaluation {
   id        String   @id @default(cuid())
   jobId     String
   tool      String
-  decision  String   // WOULD_ALLOW | WOULD_DENY
+  decision  String
   reason    String
-  mode      String   @default("shadow") // always shadow, never live
-  signature String   // signed A2A GATE_D_SHADOW_EVALUATED
+  mode      String   @default("shadow")
+  signature String
   createdAt DateTime @default(now())
+
+  @@index([jobId])
 }

@@ -91,6 +91,11 @@ export default function ManifestEditor({ onRegistered }: ManifestEditorProps) {
           body: JSON.stringify(form),
         });
         const data = await res.json();
+        if (res.status === 401 || res.status === 403) {
+          setIssues({});
+          flash(data?.error?.message ?? "Sign in as an operator to register agents.");
+          return;
+        }
         if (data.ok) {
           onRegistered(data.agent);
           flash(`Agent '${data.agent.name}' registered to swarm.`);
@@ -102,10 +107,12 @@ export default function ManifestEditor({ onRegistered }: ManifestEditorProps) {
           });
           const md = await m.json();
           if (md.valid) setManifest(md.manifest);
-        } else {
+        } else if (Array.isArray(data.errors)) {
           const map: IssueMap = {};
           for (const i of data.errors) map[i.path] = i.message;
           setIssues(map);
+        } else {
+          flash(data?.error?.message ?? "Registration failed.");
         }
       }
     } finally {

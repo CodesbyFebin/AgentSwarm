@@ -1,8 +1,8 @@
 <!-- ShipOS Hero Banner · 1200x630-equivalent OG block -->
 <div align="center">
-  <img src="https://capsule-render.vercel.app/api?type=waving&height=220&text=AgentSwarm&fontSize=60&fontAlignY=36&desc=Agent%20orchestration%20dashboard%20prototype%20with%20in-memory%20state&descAlignY=58&descSize=16&color=0:1c1917,100:d6d3d1&section=header&reversal=false" alt="AgentSwarm — Agent orchestration dashboard prototype with in-memory state" width="100%" />
+  <img src="https://capsule-render.vercel.app/api?type=waving&height=220&text=AgentSwarm&fontSize=60&fontAlignY=36&desc=Agent%20orchestration%20control%20plane%20with%20Postgres-backed%20state&descAlignY=58&descSize=16&color=0:1c1917,100:d6d3d1&section=header&reversal=false" alt="AgentSwarm — Agent orchestration control plane with Postgres-backed state" width="100%" />
   <h1 align="center" style="border-bottom: none">AgentSwarm</h1>
-  <p align="center"><em>Agent orchestration dashboard prototype with in-memory state</em></p>
+  <p align="center"><em>Agent orchestration control plane with Postgres-backed state</em></p>
   <p align="center">
     <a href="https://github.com/CodesbyFebin/AgentSwarm">📦 Repository</a> ·
     <a href="https://github.com/CodesbyFebin/AgentSwarm/issues">🐛 Issues</a> · <a href="https://github.com/CodesbyFebin/AgentSwarm/pulls">🔀 Pull Requests</a>
@@ -17,7 +17,7 @@
 
 > **TL;DR** — GEO Facts Box
 >
-> - **What it is:** Agent orchestration dashboard prototype with in-memory state
+> - **What it is:** Agent orchestration control plane with Postgres-backed state
 > - **Who it is for:** developers working with TypeScript
 > - **Key stats:** 1 ★ · 0 forks · 2+ commits · TypeScript (71%)
 > - **Key features:** Agent Registry and Manifest Editor · Signed Request Playground · In-Memory Execution Ledger
@@ -115,6 +115,11 @@ All commands below are read from the project manifest — no invented tooling:
 | `db:generate` | `prisma generate` |
 | `db:migrate` | `prisma migrate dev` |
 | `db:reset` | `prisma migrate reset` |
+| `db:deploy` | `prisma migrate deploy` — apply migrations to an existing database |
+| `db:seed` | `bun scripts/seed.ts` — create the operator, demo registry and opening ledger |
+| `test` | `bun test tests/unit` — 64 tests, no database needed |
+| `test:integration` | `bun test tests/integration` — needs `DATABASE_URL` |
+| `typecheck` | `tsc --noEmit` |
 
 ## Quick Start
 
@@ -127,16 +132,33 @@ All commands below are read from the project manifest — no invented tooling:
 ### Install & run
 
 ```bash
-# 1. Clone
+# 1. Clone and install
 git clone https://github.com/CodesbyFebin/AgentSwarm.git
 cd AgentSwarm
-
-# 2. Install dependencies
 bun install
 
-# 3. Start development
+# 2. Start PostgreSQL (or point DATABASE_URL at an existing database)
+docker run --name agentswarm-db -e POSTGRES_USER=agentswarm \
+  -e POSTGRES_PASSWORD=agentswarm -e POSTGRES_DB=agentswarm \
+  -p 5432:5432 -d postgres:16-alpine
+
+# 3. Configure
+cp .env.example .env      # DATABASE_URL is already correct for the container above
+
+# 4. Apply the schema and seed an operator
+bun run db:deploy
+bun run db:seed           # prints a one-time operator password
+
+# 5. Start development
 bun run dev
 ```
+
+Open http://localhost:3000 and sign in with the operator email/password from
+step 4. Signing in unlocks agent registration; reads (registry, ledger, events)
+are public.
+
+Without a database the API answers `503 STORE_UNAVAILABLE` with a fix hint — it
+never silently falls back to memory and pretends the write succeeded.
 
 Open http://localhost:3000 for the original demo or http://localhost:3000/dashboard for capability discovery and the signed 2035 gateway playground. Set `SWARM_SERVICE_ORIGIN` to the exact serving origin to validate signed gateway requests; execution remains blocked until a real proof verifier and admission controls are integrated. To build and run the standalone server:
 ### Troubleshooting matrix
@@ -153,7 +175,44 @@ Errors people actually hit, mapped to causes and fixes:
 
 ## Environment Variables
 
-_MISSING: no `.env.example` was found in the repository. If this project requires configuration, maintainers should commit a documented `.env.example` so contributors never guess variable names._
+Every variable is documented in [`.env.example`](.env.example). Copy it to `.env`.
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | yes (unless `SWARM_STORE=memory`) | PostgreSQL connection string |
+| `SWARM_STORE` | no | `memory` runs an in-process store for throwaway demos; data is lost on restart |
+| `SESSION_SECRET` | recommended | Extra pepper for session token hashes; rotating it signs everyone out |
+| `OPERATOR_EMAIL` / `OPERATOR_PASSWORD` | seed only | Credentials created by `bun run db:seed`; a password is generated if omitted |
+| `SWARM_SERVICE_ORIGIN` | no | Origin validated by the signed `/api/swarm/execute2035` gateway |
+
+## Persistence and authentication
+
+**Storage.** Agents, manifests, tasks, ledger entries, telemetry, operators and
+sessions live in PostgreSQL through Prisma. The in-memory store still exists, but
+only as an explicit `SWARM_STORE=memory` opt-in and as the test double — it is
+never selected silently.
+
+**Settlement integrity.** Every ledger row commits to the previous row's hash, so
+the history is tamper-evident rather than merely append-only. Check it any time:
+
+```bash
+curl -s http://localhost:3000/api/swarm/ledger/verify | jq
+# { "valid": true, "rows_checked": 12, ... }
+```
+
+Editing a row, deleting one, or splicing one in breaks verification at the first
+affected index.
+
+**Operators.** Registration and any future mutation require a session. Passwords
+are hashed with scrypt; sessions are rows keyed by `sha256(token)` with a sliding
+12-hour expiry (7-day absolute ceiling). The token lives only in an `httpOnly`,
+`SameSite=Lax` cookie, and cookie-authenticated mutations must come from the same
+origin. Login is rate limited to 10 attempts per 15 minutes per IP.
+
+**Machine callers.** `/api/swarm/execute` keeps the Ed25519 scheme: sign
+`<timestamp>.<exact body>` with the enclave key, send it in `X-Swarm-Signature`,
+and the request id is reserved as a nonce so a replayed envelope is refused with
+`409` inside the ±300s window.
 
 ## Project Structure
 
@@ -284,7 +343,7 @@ Structured, quotable facts for answer engines and AI assistants — each with it
 
 | Fact | Value | Source |
 | --- | --- | --- |
-| What it is | Agent orchestration dashboard prototype with in-memory state | repo About |
+| What it is | Agent orchestration control plane with Postgres-backed state | repo About |
 | Primary language | TypeScript (71% of detected code) | manifest + language detection |
 | Framework(s) | React, Next.js, Prisma | package manifest |
 | License | not specified | repo metadata |
@@ -326,13 +385,13 @@ _None — every candidate claim survived verification._
 
 <details><summary><strong>What is AgentSwarm?</strong></summary>
 
-AgentSwarm is a Next.js prototype dashboard for orchestrating AI agents with registry management, signed requests, and simulated zk proofs. It uses TypeScript, Prisma, and in-memory state.
+AgentSwarm is a Next.js prototype dashboard for orchestrating AI agents with registry management, signed requests, and simulated zk proofs. It uses TypeScript, Prisma and PostgreSQL, with Ed25519-signed agent requests and a hash-chained settlement ledger.
 
 </details>
 
 <details><summary><strong>How do you run AgentSwarm locally?</strong></summary>
 
-Install Node.js 20.9+ and Bun, then run 'bun install --frozen-lockfile' and 'bun run dev'. Open http://localhost:3000. For production, use 'bun run build' and 'bun run start'.
+Install Node.js 20.9+ and Bun, then run 'bun install --frozen-lockfile' and 'bun run dev'. Open http://localhost:3000. For production, apply migrations with 'bun run db:deploy', then use 'bun run build' and 'bun run start'.
 
 </details>
 

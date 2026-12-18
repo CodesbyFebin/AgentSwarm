@@ -1,6 +1,7 @@
 "use client";
 
 import { Activity, Cpu, Radio, Wallet } from "lucide-react";
+import SessionControl from "@/components/SessionControl";
 
 interface SwarmHeaderProps {
   stats: {
@@ -61,7 +62,9 @@ export default function SwarmHeader({ stats }: SwarmHeaderProps) {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:flex lg:flex-wrap">
+          <div className="flex flex-col gap-3 lg:items-end">
+            <SessionControl />
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:flex lg:flex-wrap">
             <Metric
               icon={<Wallet className="size-4 text-emerald-400" />}
               label="Volume Cleared"
@@ -86,6 +89,7 @@ export default function SwarmHeader({ stats }: SwarmHeaderProps) {
               value={`${stats.pendingTx}`}
               accent="bg-amber-500/10 border border-amber-500/30"
             />
+            </div>
           </div>
         </div>
       </div>
